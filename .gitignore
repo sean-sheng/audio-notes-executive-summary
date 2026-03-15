@@ -1,0 +1,29 @@
+# Output files (generated, not source)
+raw_script.txt
+meeting_summary.md
+
+# Audio files (often large)
+*.m4a
+*.mp3
+*.mp4
+*.wav
+*.ogg
+*.flac
+
+# Whisper model cache
+~/.cache/whisper/
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+env/
+
+# macOS
+.DS_Store
+
+# API keys / secrets
+.env
+*.env
