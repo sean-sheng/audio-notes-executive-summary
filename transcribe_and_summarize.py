@@ -8,7 +8,52 @@ Meeting Notes Pipeline
 import sys
 import os
 import argparse
+import json
 import anthropic
+
+
+def load_claude_settings():
+    """Load Claude settings from ~/.claude/settings.json."""
+    settings_path = os.path.expanduser("~/.claude/settings.json")
+    if not os.path.exists(settings_path):
+        return {}
+
+    with open(settings_path, "r", encoding="utf-8") as f:
+        settings = json.load(f)
+
+    return settings.get("env", {})
+
+
+def stitch_audio_files(audio_files: list, output_dir: str) -> str:
+    """Stitch multiple audio files into final_input.m4a using ffmpeg."""
+    import subprocess
+
+    stitch_file = os.path.join(output_dir, "stitch.txt")
+    final_input = os.path.join(output_dir, "final_input.m4a")
+
+    # Create stitch.txt with ffmpeg concat format
+    with open(stitch_file, "w", encoding="utf-8") as f:
+        for audio_file in audio_files:
+            # Convert to absolute path for ffmpeg
+            abs_path = os.path.abspath(audio_file)
+            f.write(f"file '{abs_path}'\n")
+
+    print(f"Created {stitch_file} with {len(audio_files)} files")
+    print(f"Stitching audio files into {final_input} ...")
+
+    # Run ffmpeg to concatenate files
+    result = subprocess.run(
+        ["ffmpeg", "-f", "concat", "-safe", "0", "-i", stitch_file, "-c", "copy", final_input],
+        capture_output=True,
+        text=True
+    )
+
+    if result.returncode != 0:
+        print(f"ERROR: ffmpeg failed:\n{result.stderr}")
+        sys.exit(1)
+
+    print(f"Successfully stitched {len(audio_files)} files -> {final_input}")
+    return final_input
 
 
 def transcribe(audio_path: str, output_dir: str) -> str:
@@ -38,7 +83,18 @@ def summarize(transcript: str, prompt_path: str, output_dir: str) -> str:
     with open(prompt_path, "r", encoding="utf-8") as f:
         system_prompt = f.read().strip()
 
-    client = anthropic.Anthropic()
+    # Load Claude settings from ~/.claude/settings.json
+    env = load_claude_settings()
+    base_url = env.get("ANTHROPIC_BASE_URL") or os.environ.get("ANTHROPIC_BASE_URL")
+    auth_token = env.get("ANTHROPIC_AUTH_TOKEN") or os.environ.get("ANTHROPIC_AUTH_TOKEN") or os.environ.get("ANTHROPIC_API_KEY")
+
+    client_kwargs = {}
+    if base_url:
+        client_kwargs["base_url"] = base_url
+    if auth_token:
+        client_kwargs["auth_token"] = auth_token
+
+    client = anthropic.Anthropic(**client_kwargs)
 
     print("Sending to Claude (claude-opus-4-6) for summarization...")
     with client.messages.stream(
@@ -70,7 +126,7 @@ def summarize(transcript: str, prompt_path: str, output_dir: str) -> str:
 
 def main():
     parser = argparse.ArgumentParser(description="Transcribe audio and generate meeting notes")
-    parser.add_argument("audio_file", help="Path to the M4A (or other audio) file")
+    parser.add_argument("audio_files", nargs="+", help="Path(s) to M4A (or other audio) file(s). Multiple files will be stitched together.")
     parser.add_argument(
         "--prompt",
         default=os.path.join(os.getcwd(), "prompt.md"),
@@ -100,10 +156,19 @@ def main():
             transcript = f.read()
         print(f"Using existing transcript from {raw_path}")
     else:
-        if not os.path.exists(args.audio_file):
-            print(f"ERROR: Audio file not found: {args.audio_file}")
-            sys.exit(1)
-        transcript = transcribe(args.audio_file, args.output_dir)
+        # Verify all audio files exist
+        for audio_file in args.audio_files:
+            if not os.path.exists(audio_file):
+                print(f"ERROR: Audio file not found: {audio_file}")
+                sys.exit(1)
+
+        # If multiple files, stitch them together first
+        if len(args.audio_files) > 1:
+            audio_to_transcribe = stitch_audio_files(args.audio_files, args.output_dir)
+        else:
+            audio_to_transcribe = args.audio_files[0]
+
+        transcript = transcribe(audio_to_transcribe, args.output_dir)
 
     # Step 2: Summarize
     summarize(transcript, args.prompt, args.output_dir)
